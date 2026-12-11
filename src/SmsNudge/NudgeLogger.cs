@@ -27,9 +27,9 @@ public static class NudgeLogger
             lock (Gate)
             {
                 File.AppendAllText(_logPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level}] {message}{Environment.NewLine}");
-                // Keep the log small: rough truncation at ~1 MB.
+                // Keep the log bounded: past ~2 MB, roll to a single .1 backup.
                 if (FileInfoSize(_logPath) > 2_000_000)
-                    TruncateByHalf();
+                    Roll();
             }
         }
         catch { }
@@ -40,5 +40,17 @@ public static class NudgeLogger
         try { return new FileInfo(path).Length; } catch { return 0; }
     }
 
-    private static void TruncateByHalf() => File.WriteAllText(_logPath, string.Empty);
+    private static void Roll()
+    {
+        try
+        {
+            var backup = _logPath + ".1";
+            if (File.Exists(backup)) File.Delete(backup);
+            File.Move(_logPath, backup);
+        }
+        catch
+        {
+            try { File.WriteAllText(_logPath, string.Empty); } catch { }
+        }
+    }
 }

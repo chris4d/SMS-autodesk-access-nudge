@@ -65,6 +65,7 @@ public sealed class AccessStateReader
 
     public AccessSnapshot ReadSnapshot()
     {
+        PruneStaleCopiesOnce();
         var installCopy = CopyDbToTemp(_installDbPath, "Install");
         var cacheCopy = CopyDbToTemp(_localCacheDbPath, "LocalCache");
         try
@@ -80,21 +81,75 @@ public sealed class AccessStateReader
         }
     }
 
+    // Pooling is disabled on these connections (see OpenReadOnly). With
+    // pooling on, a disposed SqliteConnection returns to the pool and keeps
+    // the file handle open, so File.Delete fails and every poll leaked its
+    // two temp copies. Deletion is retried and logged rather than swallowed,
+    // so a future leak shows up in nudge.log instead of silently filling
+    // the profile directory.
     private static void TryDelete(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                File.Delete(path);
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (attempt == 4)
+                {
+                    NudgeLogger.Error($"Could not delete temp DB copy '{Path.GetFileName(path)}'", ex);
+                    return;
+                }
+                Thread.Sleep(50 * (attempt + 1));
+            }
+        }
+    }
+
+    private bool _pruned;
+
+    // Safety net for copies left behind by a crash, a killed process, or an
+    // older build. Anything older than an hour cannot belong to a live read.
+    private void PruneStaleCopiesOnce()
+    {
+        if (_pruned) return;
+        _pruned = true;
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddHours(-1);
+            foreach (var file in Directory.EnumerateFiles(_tempDir, "*.copy"))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                        File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static SqliteConnection OpenReadOnly(string dbPath)
+    {
+        var connection = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly;Pooling=False");
+        connection.Open();
+        return connection;
     }
 
     public string DumpRaw()
     {
+        PruneStaleCopiesOnce();
         var installCopy = CopyDbToTemp(_installDbPath, "Install");
         var cacheCopy = CopyDbToTemp(_localCacheDbPath, "LocalCache");
         try
         {
             var lines = new List<string> { "== Install.db Bundle ==" };
-            using (var connection = new SqliteConnection($"Data Source={installCopy};Mode=ReadOnly"))
+            using (var connection = OpenReadOnly(installCopy))
             {
-                connection.Open();
                 using var command = connection.CreateCommand();
                 command.CommandText = "SELECT upi2, name, type, state, version, updateversion, plc, release, constantid FROM Bundle";
                 using var reader = command.ExecuteReader();
@@ -113,9 +168,8 @@ public sealed class AccessStateReader
                 }
             }
             lines.Add("== LocalCache.db AssetList ==");
-            using (var connection = new SqliteConnection($"Data Source={cacheCopy};Mode=ReadOnly"))
+            using (var connection = OpenReadOnly(cacheCopy))
             {
-                connection.Open();
                 using var command = connection.CreateCommand();
                 command.CommandText = "SELECT upi2, user_id, state, is_auto_update, build_number, release_date, upgrade_code, display_name, type, plc, plc_version FROM AssetList";
                 using var reader = command.ExecuteReader();
@@ -168,8 +222,7 @@ public sealed class AccessStateReader
     private static List<BundleRow> ReadBundles(string dbPath)
     {
         var rows = new List<BundleRow>();
-        using var connection = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly");
-        connection.Open();
+        using var connection = OpenReadOnly(dbPath);
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT UPI2, version, updateversion, upgradecode, name, state, type, plc, release, constantid
@@ -196,8 +249,7 @@ public sealed class AccessStateReader
     private static List<AssetRow> ReadAssets(string dbPath)
     {
         var rows = new List<AssetRow>();
-        using var connection = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly");
-        connection.Open();
+        using var connection = OpenReadOnly(dbPath);
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT upi2, user_id, state, build_number, upgrade_code, display_name, type, plc, plc_version
