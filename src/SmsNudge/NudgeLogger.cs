@@ -47,6 +47,7 @@ public static class NudgeLogger
             var backup = _logPath + ".1";
             if (File.Exists(backup)) File.Delete(backup);
             File.Move(_logPath, backup);
+            File.WriteAllText(_logPath, string.Empty);
         }
         catch
         {
