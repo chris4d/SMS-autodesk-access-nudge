@@ -50,6 +50,10 @@ internal static class Program
                 ToastNotifier.ShowDigest(updates);
             return 0;
         }
+        if (args.Any(a => a.Equals("--runtime-check", StringComparison.OrdinalIgnoreCase)))
+            return RunRuntimeCheck();
+        if (args.Any(a => a.Equals("--repair-runtime", StringComparison.OrdinalIgnoreCase)))
+            return LaunchRuntimeRepair(config);
         if (args.Any(a => a.Equals("--remove-autostart", StringComparison.OrdinalIgnoreCase)))
         {
             AutoStart.Disable();
@@ -93,6 +97,45 @@ internal static class Program
             "SMS-autodesk-access-nudge", "config.json");
         AppConfig.SaveIfMissing(path);
         return AppConfig.Load(path);
+    }
+
+    private static int RunRuntimeCheck()
+    {
+        var report = new VCRuntimeHealthChecker().Read();
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            severity = report.Severity.ToString(),
+            needsAttention = report.NeedsAttention,
+            arches = report.Arches.Select(a => new
+            {
+                arch = a.Arch,
+                registry = a.RegistryVersion?.ToString(),
+                msvcp140 = a.MsvcpVersion?.ToString(),
+                vcruntime140 = a.VcruntimeVersion?.ToString(),
+                lowestOnDisk = a.DiskVersion?.ToString()
+            })
+        }, new JsonSerializerOptions { WriteIndented = true }));
+
+        // 0 healthy, 1 needs attention, 2 unknown - usable from a monitoring script.
+        return report.Severity switch
+        {
+            RuntimeSeverity.Healthy => 0,
+            RuntimeSeverity.Unknown => 2,
+            _ => 1
+        };
+    }
+
+    private static int LaunchRuntimeRepair(AppConfig config)
+    {
+        var script = RuntimeRepairLauncher.FindScript(config.RepairScriptPath);
+        if (script is null)
+        {
+            Console.Error.WriteLine($"Could not find {RuntimeRepairLauncher.ScriptFileName}");
+            return 2;
+        }
+        var result = RuntimeRepairLauncher.Launch(script);
+        Console.WriteLine(result);
+        return result == RepairLaunchResult.Started ? 0 : 1;
     }
 
     private static int RunOnce(AppConfig config)

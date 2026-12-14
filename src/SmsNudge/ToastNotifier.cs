@@ -53,6 +53,30 @@ public static class ToastNotifier
         }
     }
 
+    // Toast buttons need a COM activator for unpackaged apps, which this app
+    // does not register, so the body points at the tray menu instead.
+    public static void ShowRuntimeRepair(RuntimeHealthReport health)
+    {
+        var needsRepair = health.Severity == RuntimeSeverity.NeedsRepair;
+        var title = needsRepair ? "Autodesk runtime needs repair" : "Autodesk runtime out of sync";
+        var body = needsRepair
+            ? $"VC++ 2015-2022 is below v14.40 ({health.Detail}). Revit may crash at launch. Repair from the tray menu."
+            : $"Installed files do not match the registered VC++ package ({health.Detail}). Repair from the tray menu.";
+
+        try
+        {
+            new ToastContentBuilder()
+                .AddText(title)
+                .AddText(body)
+                .SetToastScenario(ToastScenario.Reminder)
+                .Show();
+        }
+        catch (Exception ex)
+        {
+            NudgeLogger.Error("Runtime toast failed", ex);
+        }
+    }
+
     public static void ShowRunningTest()
     {
         try

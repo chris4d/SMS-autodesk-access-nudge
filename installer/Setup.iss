@@ -35,6 +35,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "{#ExePath}"; DestDir: "{app}"; Flags: ignoreversion
+; Read-only "launch, don't execute" hook: the tray menu starts this elevated.
+; Refresh this copy from the Dropbox master whenever the repair script changes.
+Source: "payload\Fix-RevitVCRuntime.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Tasks]
 Name: "autostart"; Description: "Automatically start SMS Autodesk Access Nudge when Windows starts"; \

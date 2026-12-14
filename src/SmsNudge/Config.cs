@@ -68,6 +68,11 @@ public sealed class AppConfig
     [JsonPropertyName("NotifTiming")]
     public NotifTiming Timing { get; set; } = new();
 
+    // Optional override for the VC++ runtime repair script. Empty means "look
+    // next to the exe", where the installer ships it.
+    [JsonPropertyName("RepairScriptPath")]
+    public string RepairScriptPath { get; set; } = "";
+
     public bool MatchesPlc(string plc) => PlcFilter.Count == 0 || PlcFilter.Contains(plc, StringComparer.OrdinalIgnoreCase);
 
     public static AppConfig Load(string path)
@@ -95,6 +100,7 @@ public sealed class AppConfig
                   "PollIntervalMinutes": 15,
                   "EnableAutoStart": true,
                   "PlcFilter": [],
+                  "RepairScriptPath": "",
                   "NotifTiming": {
                     "Mode": "Immediate",
                     "DigestTime": "16:30",

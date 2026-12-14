@@ -11,18 +11,23 @@ public sealed class UpdateMonitor : IDisposable
     private readonly System.Timers.Timer _pollTimer;
     private readonly System.Timers.Timer _digestTimer;
     private readonly Action<string> _onStatus;
+    private readonly Action<RuntimeHealthReport>? _onHealth;
+    private readonly VCRuntimeHealthChecker _runtimeChecker;
     private readonly object _sync = new();
     private IReadOnlyList<AvailableUpdate> _lastUpdates = Array.Empty<AvailableUpdate>();
     private string? _lastStateKey;
 
     public UpdateMonitor(AccessStateReader reader, DedupeStore dedupe, TimeSpan interval,
-        Action<string> onStatus, NotifTiming? timing = null, Func<AvailableUpdate, bool>? filter = null)
+        Action<string> onStatus, NotifTiming? timing = null, Func<AvailableUpdate, bool>? filter = null,
+        Action<RuntimeHealthReport>? onHealth = null, VCRuntimeHealthChecker? runtimeChecker = null)
     {
         _reader = reader;
         _dedupe = dedupe;
         _onStatus = onStatus;
         _filter = filter;
         _timing = timing ?? new NotifTiming();
+        _onHealth = onHealth;
+        _runtimeChecker = runtimeChecker ?? new VCRuntimeHealthChecker();
 
         _pollTimer = new System.Timers.Timer(Math.Max(60000, interval.TotalMilliseconds));
         _pollTimer.Elapsed += (_, _) => RunOnce(manual: false);
@@ -42,6 +47,10 @@ public sealed class UpdateMonitor : IDisposable
 
     private void RunOnce(bool manual)
     {
+        // The runtime check runs first and independently: a broken or missing
+        // Access database must not mask a runtime that needs repair, and the
+        // check is cheap (four file reads, one registry key).
+        var health = RefreshRuntimeHealth();
         try
         {
             var snapshot = _reader.ReadSnapshot();
@@ -51,9 +60,7 @@ public sealed class UpdateMonitor : IDisposable
                 .OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
             foreach (var update in updates)
                 NudgeLogger.Info($"Update available: {update.DisplayName} ({update.InstalledVersion} -> {update.AvailableVersion})");
-            _onStatus(updates.Count == 0
-                ? $"Up to date — checked {DateTime.Now:h:mm tt}"
-                : $"{updates.Count} update(s) available — checked {DateTime.Now:h:mm tt}");
+            _onStatus(ComposeStatus(health, updates.Count));
 
             lock (_sync)
             {
@@ -68,8 +75,62 @@ public sealed class UpdateMonitor : IDisposable
         catch (Exception ex)
         {
             NudgeLogger.Error("Check failed", ex);
-            _onStatus($"Check failed: {ex.Message}");
+            _onStatus(health.NeedsAttention
+                ? RuntimeStatus(health)
+                : $"Check failed: {ex.Message}");
         }
+
+        NotifyRuntimeIfNeeded(health);
+    }
+
+    private RuntimeHealthReport RefreshRuntimeHealth()
+    {
+        RuntimeHealthReport health;
+        try
+        {
+            health = _runtimeChecker.Read();
+        }
+        catch (Exception ex)
+        {
+            NudgeLogger.Error("Runtime health check failed", ex);
+            return RuntimeHealthReport.Unknown;
+        }
+
+        NudgeLogger.Info($"Runtime health: {health.Severity} ({health.Detail})");
+        try
+        {
+            _onHealth?.Invoke(health);
+        }
+        catch (Exception ex)
+        {
+            NudgeLogger.Error("Runtime health callback failed", ex);
+        }
+        return health;
+    }
+
+    // A runtime problem outranks an update count: it blocks product launch,
+    // whereas a pending update does not.
+    private static string ComposeStatus(RuntimeHealthReport health, int updateCount) =>
+        health.NeedsAttention
+            ? RuntimeStatus(health)
+            : updateCount == 0
+                ? $"Up to date — checked {DateTime.Now:h:mm tt}"
+                : $"{updateCount} update(s) available — checked {DateTime.Now:h:mm tt}";
+
+    private static string RuntimeStatus(RuntimeHealthReport health) =>
+        health.Severity == RuntimeSeverity.NeedsRepair
+            ? $"VC++ runtime needs repair — checked {DateTime.Now:h:mm tt}"
+            : $"VC++ runtime out of sync — checked {DateTime.Now:h:mm tt}";
+
+    private void NotifyRuntimeIfNeeded(RuntimeHealthReport health)
+    {
+        if (!health.NeedsAttention) return;
+        var key = health.DedupeKey;
+        if (_dedupe.Load()?.LastRuntimeKey == key) return;
+
+        ToastNotifier.ShowRuntimeRepair(health);
+        _dedupe.SaveRuntimeKey(key);
+        NudgeLogger.Info($"Notified runtime issue: {key}");
     }
 
     private void NotifyIfNeeded(IReadOnlyList<AvailableUpdate> updates, string dedupeKey)

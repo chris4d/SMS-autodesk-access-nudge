@@ -11,6 +11,11 @@
 
   <ItemGroup>
     <None Include="assets\app-icon.ico" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Shipped next to the exe so the tray's "repair" item can launch it.
+         Single copy lives in installer\payload and is also what Setup.iss ships. -->
+    <None Include="..\..\installer\payload\Fix-RevitVCRuntime.ps1"
+          Link="Fix-RevitVCRuntime.ps1"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

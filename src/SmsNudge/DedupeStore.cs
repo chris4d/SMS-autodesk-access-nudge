@@ -9,6 +9,11 @@ public sealed record NotifiedState(string LastNotifiedKey, string LastNotifiedUt
 
     [JsonPropertyName("LastDigestDate")]
     public string LastDigestDate { get; set; } = string.Empty;
+
+    // Kept separate from LastNotifiedKey so a runtime toast does not reset the
+    // product-update dedupe (and vice versa).
+    [JsonPropertyName("LastRuntimeKey")]
+    public string LastRuntimeKey { get; set; } = string.Empty;
 }
 
 public sealed class DedupeStore
@@ -38,6 +43,13 @@ public sealed class DedupeStore
             File.WriteAllText(_path, JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
+    }
+
+    public void SaveRuntimeKey(string key)
+    {
+        var state = Load() ?? new NotifiedState();
+        state.LastRuntimeKey = key;
+        Save(state);
     }
 
     public void Clear()
